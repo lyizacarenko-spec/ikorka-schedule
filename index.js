@@ -365,6 +365,7 @@ const HOT_HOUR_EXTRA    = 50;    // +50 за кожну годину понад 
 const HOT_BASE_HOURS    = 7;     // базова зміна дзвінків
 const HOT_PCT_OFFICE    = 0.02;  // ОФІС 1,3,4,5 — звичайні гарячі
 const HOT_PCT_PASTA     = 0.02;  // Паста
+const HOT_PCT_AI      = 0.015; // ШІ виплата — замовлення по ШІ, 1,5%
 const HOT_PCT_OFFICE2   = 0.05;  // ОФІС 2 — відмови + недзвін 2
 const HOT_PCT_ACTION_HI = 0.025; // Акція 230, СРЧ >= 1000
 const HOT_PCT_ACTION_LO = 0.02;  // Акція 230, СРЧ < 1000
@@ -1066,6 +1067,9 @@ pool.query(`ALTER TABLE salary_period
   ADD COLUMN IF NOT EXISTS sum_a975 NUMERIC DEFAULT 0,
   ADD COLUMN IF NOT EXISTS sum_a1149 NUMERIC DEFAULT 0`)
   .catch(e => console.error('salary_period alter:', e.message));
+// Гарячі: «ШІ виплата» — сума замовлень по ШІ (1,5%)
+pool.query(`ALTER TABLE salary_period ADD COLUMN IF NOT EXISTS sum_ai NUMERIC DEFAULT 0`)
+  .catch(e => console.error('salary_period sum_ai:', e.message));
 function realYmKyiv() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kiev', year: 'numeric', month: '2-digit' }).format(new Date());
 }
@@ -2097,6 +2101,8 @@ function defaultStatusFor(deptCode, dow, empName, dateStr) {
   if (deptCode === 'accounting') return (dow === 0 || dow === 6) ? 'вих' : '9-17';
   if (deptCode === 'warehouse') return (dateStr && dateStr >= '2026-10-01' && dateStr < '2026-11-01') ? '9:00-18:30' : '9-19';
   if (deptCode === 'rzpk') return (dateStr && dateStr >= '2026-10-01') ? '10-19' : '10-18';
+  // Гарячі продажі: з 26 листопада 2026 — зміна 10-19
+  if (deptCode === 'hot') return (dateStr && dateStr >= '2026-11-26') ? '10-19' : '10-18';
   // Вінниця, відділ продажу: з 1 листопада 2026 — зміна 10-19 (як у РЗПК)
   if (deptCode === 'vin_op') return (dateStr && dateStr >= '2026-11-01') ? '10-19' : '10-18';
   // логісти: з 1 жовтня 2026 — графік 2/2, зміна 9:00-21:00. Для співробітників
@@ -2530,6 +2536,7 @@ function computeHotPeriod(entries, per, isInsta, ym) {
   const srch     = parseFloat(p.srch_action) || 0;
   const bonus    = parseFloat(p.bonus)   || 0;
   const penalty  = parseFloat(p.penalty) || 0;
+  const sAi      = parseFloat(p.sum_ai)  || 0;
 
   const sA998  = 0; // прибрано: акції 998/975/1149 — у загальній сумі
   const sA975  = 0;
@@ -2545,7 +2552,9 @@ function computeHotPeriod(entries, per, isInsta, ym) {
   const pay975  = sA975  * HOT_PCT_BIG;
   const pay1149 = sA1149 * HOT_PCT_BIG;
 
-  const total = rate + payOffice + payPasta + payOffice2 + payAction + pay998 + pay975 + pay1149 + bonus - penalty;
+  const payAi = sAi * HOT_PCT_AI;
+
+  const total = rate + payOffice + payPasta + payOffice2 + payAction + pay998 + pay975 + pay1149 + payAi + bonus - penalty;
 
   return {
     shifts, extra_hours: extraHours, rate, is_insta: isInsta,
@@ -2555,6 +2564,7 @@ function computeHotPeriod(entries, per, isInsta, ym) {
     sum_a975: sA975, pay_a975: pay975,
     sum_a1149: sA1149, pay_a1149: pay1149,
     sum_office2: sOffice2, pay_office2: payOffice2,
+    sum_ai: sAi, pay_ai: payAi,
     sum_action: sAction, srch_action: srch,
     action_pct: actPct * 100, pay_action: payAction,
     bonus, penalty, total,
@@ -3042,22 +3052,22 @@ app.put('/api/salary-period', requireAuth, async (req, res) => {
     if (!req.user.can_salary) return res.status(403).json({ error: 'Немає доступу до ЗП' });
     const { employee_id, calc_year, calc_month, period_no,
             sum_office, sum_pasta, sum_office2, sum_action, srch_action,
-            sum_a998, sum_a975, sum_a1149,
+            sum_a998, sum_a975, sum_a1149, sum_ai,
             bonus, penalty, note } = req.body;
     const rows = await q(
       `INSERT INTO salary_period (employee_id, calc_year, calc_month, period_no,
          sum_office, sum_pasta, sum_office2, sum_action, srch_action, bonus, penalty, note,
-         sum_a998, sum_a975, sum_a1149, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+         sum_a998, sum_a975, sum_a1149, sum_ai, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
        ON CONFLICT (employee_id, calc_year, calc_month, period_no)
        DO UPDATE SET sum_office=$5, sum_pasta=$6, sum_office2=$7, sum_action=$8,
                      srch_action=$9, bonus=$10, penalty=$11, note=$12,
-                     sum_a998=$13, sum_a975=$14, sum_a1149=$15, updated_at=NOW()
+                     sum_a998=$13, sum_a975=$14, sum_a1149=$15, sum_ai=$16, updated_at=NOW()
        RETURNING *`,
       [employee_id, calc_year, calc_month, period_no,
        sum_office||0, sum_pasta||0, sum_office2||0, sum_action||0, srch_action||0,
        bonus||0, penalty||0, note||null,
-       sum_a998||0, sum_a975||0, sum_a1149||0]
+       sum_a998||0, sum_a975||0, sum_a1149||0, sum_ai||0]
     );
     res.json(rows[0]);
   } catch (e) { res.status(500).json({ error: e.message }); }
