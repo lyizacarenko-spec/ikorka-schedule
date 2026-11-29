@@ -2931,8 +2931,11 @@ app.put('/api/payout-status', requireFinance, async (req, res) => {
     // скільки мало бути за розрахунком. Якщо видали менше — різницю автоматично
     // додаємо корегуванням на НАСТУПНИЙ місяць (щоб не забути доплатити).
     // Захист від дублю: перевіряємо, чи вже є таке перенесення (мітка [carry:y-m]).
+    // ВИМКНЕНО: автоперенесення недоплати більше не створює корегування на наступний місяць
+    // (щоб не плодити дублі ручних правок). Увімкнути — змінити на true.
+    const AUTO_CARRY_SHORTFALL = false;
     let carryForward = null;
-    if (payout_no === 2 && paid === true) {
+    if (AUTO_CARRY_SHORTFALL && payout_no === 2 && paid === true) {
       try {
         const allRows = await computeFinanceRows(parseInt(calc_year), parseInt(calc_month));
         const empRow = allRows.find(r => r.employee_id === parseInt(employee_id));
