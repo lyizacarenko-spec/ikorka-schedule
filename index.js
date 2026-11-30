@@ -2199,6 +2199,18 @@ function isSecondMonthByStartDate(startDate, y, m) {
   return ny === y && nm === m;
 }
 
+// Вінниця, роздріб: ставка новачка 20 000 діє 2 місяці.
+//   місяць прийому + наступний (прийшов у жовтні → у грудні вже за грейдом).
+// Далі — за грейдом. Для інших відділів — лише місяць прийому (як раніше).
+function isNewcomerWindow(startDate, y, m, deptCode) {
+  if (!startDate) return false;
+  const s = startDate.toISOString ? startDate.toISOString().slice(0, 10) : String(startDate).slice(0, 10);
+  const sy = parseInt(s.slice(0, 4)), sm = parseInt(s.slice(5, 7)), sd = parseInt(s.slice(8, 10));
+  const diff = (y * 12 + m) - (sy * 12 + sm);
+  if (deptCode !== 'vin_op') return diff === 0;
+  return diff >= 0 && diff <= 1;
+}
+
 // кількість будніх днів (пн-пт) у місяці
 function monthWeekdays(year, month) {
   const n = new Date(year, month, 0).getDate();
@@ -2317,10 +2329,10 @@ function computeSalesSalary(salRow, isOrder, opts) {
     if (isFirst) {
       // 1-й місяць (новачок): немає реального плану — 5% від особистого
       // обороту, ставка 15000 ділиться пропорційно відпрацьованим дням.
-      rate = Math.round(15000 * days / 22); bonusPct = 5;
+      rate = Math.round(15000 * Math.min(days, 22) / 22); bonusPct = 5;
     } else if (isSecondMonth) {
       // 2-й місяць: та сама ставка (пропорційно дням), але вже 4% від обороту
-      rate = Math.round(15000 * days / 22); bonusPct = 4;
+      rate = Math.round(15000 * Math.min(days, 22) / 22); bonusPct = 4;
     } else if (days < 15 && pct < 80) { rate = 8000; bonusPct = 4; }
     else if (pct < 70) { rate = 13000; bonusPct = 4; }
     else if (pct < 80) { rate = 13000; bonusPct = 4.5; }
@@ -3725,7 +3737,7 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
           calc = computeRetailV2Salary(salByEmp[emp.id], workedGraphNew, {
             level: emp.level,
             curYm,
-            isFirstMonth: isFirstMonthByStartDate(emp.start_date, y, m),
+            isFirstMonth: isNewcomerWindow(emp.start_date, y, m, emp.dept_code),
             trainDays: trainGraphNew,
             prorateNewcomerPlan: emp.dept_code === 'vin_op',
           });
