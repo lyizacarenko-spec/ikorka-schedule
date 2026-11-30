@@ -365,6 +365,14 @@ const HOT_HOUR_EXTRA    = 50;    // +50 за кожну годину понад 
 const HOT_BASE_HOURS    = 7;     // базова зміна дзвінків
 const HOT_PCT_OFFICE    = 0.02;  // ОФІС 1,3,4,5 — звичайні гарячі
 const HOT_PCT_PASTA     = 0.02;  // Паста
+// ── Менеджер ІІ-прозвону та проблемних посилок (Даніелла) — з листопада 2026 ──
+// Дохід = 25 000 × (відпрацьовані зміни / 22) + фікс 2 500 (повністю) + 3,5 × N
+// (N — прийняті й нескасовані замовлення, вносяться окремо за 1-14 і 15-кінець)
+const AI_CALLER_BASE      = 25000;
+const AI_CALLER_NORM      = 22;
+const AI_CALLER_FIX       = 2500;
+const AI_CALLER_PER_ORDER = 3.5;
+const AI_CALLER_FROM_YM   = '2026-11';
 const HOT_PCT_AI      = 0.015; // ШІ виплата — замовлення по ШІ, 1,5%
 const HOT_PCT_OFFICE2   = 0.05;  // ОФІС 2 — відмови + недзвін 2
 const HOT_PCT_ACTION_HI = 0.025; // Акція 230, СРЧ >= 1000
@@ -1067,6 +1075,11 @@ pool.query(`ALTER TABLE salary_period
   ADD COLUMN IF NOT EXISTS sum_a975 NUMERIC DEFAULT 0,
   ADD COLUMN IF NOT EXISTS sum_a1149 NUMERIC DEFAULT 0`)
   .catch(e => console.error('salary_period alter:', e.message));
+pool.query(`CREATE TABLE IF NOT EXISTS ai_caller_orders (
+  employee_id INT NOT NULL, calc_year INT NOT NULL, calc_month INT NOT NULL, period_no INT NOT NULL,
+  orders NUMERIC DEFAULT 0, note TEXT, updated_at TIMESTAMPTZ DEFAULT NOW(),
+  PRIMARY KEY (employee_id, calc_year, calc_month, period_no))`)
+  .catch(e => console.error('ai_caller_orders:', e.message));
 // Гарячі: «ШІ виплата» — сума замовлень по ШІ (1,5%)
 pool.query(`ALTER TABLE salary_period ADD COLUMN IF NOT EXISTS sum_ai NUMERIC DEFAULT 0`)
   .catch(e => console.error('salary_period sum_ai:', e.message));
@@ -2761,6 +2774,7 @@ function buildBreakdown(r) {
       push('Акція 998 % (1-14)', p1.pay_a998);
       push('Акція 975 % (1-14)', p1.pay_a975);
       push('Акція 1149 % (1-14)', p1.pay_a1149);
+      push('ШІ виплата % (1-14)', p1.pay_ai);
       push('Доплата (1-14)', p1.bonus);
       push('Штраф (1-14)', p1.penalty ? -p1.penalty : 0);
       push('Ставка (15-кінець)', p2.rate);
@@ -2771,8 +2785,18 @@ function buildBreakdown(r) {
       push('Акція 998 % (15-кінець)', p2.pay_a998);
       push('Акція 975 % (15-кінець)', p2.pay_a975);
       push('Акція 1149 % (15-кінець)', p2.pay_a1149);
+      push('ШІ виплата % (15-кінець)', p2.pay_ai);
       push('Доплата (15-кінець)', p2.bonus);
       push('Штраф (15-кінець)', p2.penalty ? -p2.penalty : 0);
+      break;
+    }
+    case 'ai_caller': {
+      const p1 = r.period1 || {}, p2 = r.period2 || {};
+      push('Ставка (1-14)', p1.rate);
+      push('Замовлення ІІ % (1-14)', p1.pay_orders);
+      push('Ставка (15-кінець)', p2.rate);
+      push('Замовлення ІІ % (15-кінець)', p2.pay_orders);
+      push('Фікс за проблемні посилки (15-кінець)', p2.fix);
       break;
     }
     case 'rop':
@@ -3073,6 +3097,39 @@ app.put('/api/salary-period', requireAuth, async (req, res) => {
        sum_a998||0, sum_a975||0, sum_a1149||0, sum_ai||0]
     );
     res.json(rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+ // ── Менеджер ІІ-прозвону: замовлення N по періодах ──
+app.get('/api/ai-caller-orders', requireAuth, async (req, res) => {
+  try {
+    if (!req.user.can_salary) return res.status(403).json({ error: 'Немає доступу до ЗП' });
+    const y = parseInt(req.query.year), m = parseInt(req.query.month);
+    const params = [y, m]; let sql = `SELECT * FROM ai_caller_orders WHERE calc_year=$1 AND calc_month=$2`;
+    if (req.query.employee_id) { sql += ` AND employee_id=$3`; params.push(parseInt(req.query.employee_id)); }
+    res.json(await q(sql, params));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.put('/api/ai-caller-orders', requireAuth, async (req, res) => {
+  try {
+    if (!req.user.can_salary) return res.status(403).json({ error: 'Немає доступу до ЗП' });
+    const { employee_id, calc_year, calc_month, period_no, orders, note } = req.body;
+    const rows = await q(
+      `INSERT INTO ai_caller_orders (employee_id, calc_year, calc_month, period_no, orders, note, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,NOW())
+       ON CONFLICT (employee_id, calc_year, calc_month, period_no)
+       DO UPDATE SET orders=$5, note=$6, updated_at=NOW()
+       RETURNING *`,
+      [employee_id, calc_year, calc_month, period_no, parseFloat(orders) || 0, note || null]);
+    res.json(rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+// Розрахунок для картки ІІ-прозвону (бере готовий рядок з Фінансів)
+app.get('/api/ai-caller-calc', requireAuth, async (req, res) => {
+  try {
+    if (!req.user.can_salary) return res.status(403).json({ error: 'Немає доступу до ЗП' });
+    const id = parseInt(req.query.employee_id), y = parseInt(req.query.year), m = parseInt(req.query.month);
+    const rows = await computeFinanceRows(y, m);
+    res.json(rows.find(r => r.employee_id === id && r.scheme_type === 'ai_caller') || null);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 // Легкий розрахунок гарячих продажів для картки співробітника
@@ -3387,6 +3444,10 @@ async function computeFinanceRows(y, m, dept) {
     } catch (e) { perRows = []; }
     const perByEmp = {};
     perRows.forEach(p => { (perByEmp[p.employee_id] = perByEmp[p.employee_id] || {})[p.period_no] = p; });
+    let aiRows = [];
+    try { aiRows = await q(`SELECT * FROM ai_caller_orders WHERE calc_year=$1 AND calc_month=$2`, [y, m]); } catch (e) { aiRows = []; }
+    const aiByEmp = {};
+    aiRows.forEach(p => { (aiByEmp[p.employee_id] = aiByEmp[p.employee_id] || {})[p.period_no] = p; });
 
     // денна виручка (daily_revenue_detail) — сума за місяць по співробітнику.
     // Використовується ЛИШЕ як автозаповнення "Факт обороту" для новачків
@@ -3415,6 +3476,41 @@ async function computeFinanceRows(y, m, dept) {
     });
 
     const rows = emps.map(emp => {
+      // ═══ МЕНЕДЖЕР ІІ-ПРОЗВОНУ (Даніелла): ставка 25 000×зміни/22 + фікс 2 500 + 3,5×N ═══
+      if (emp.scheme_type === 'ai_caller' && curYm >= AI_CALLER_FROM_YM) {
+        const monthEntries = buildMonthEntries(y, m, schedByEmp[emp.id], emp.dept_code, emp.name, emp.start_date);
+        const r1 = periodRange(y, m, 1), r2 = periodRange(y, m, 2);
+        const ent1 = monthEntries.filter(e => e.entry_date >= r1.from && e.entry_date <= r1.to);
+        const ent2 = monthEntries.filter(e => e.entry_date >= r2.from && e.entry_date <= r2.to);
+        const ao = aiByEmp[emp.id] || {};
+        const mk = (ents, no) => {
+          const shifts = countWorkAndTrain(ents).worked;
+          const orders = parseFloat((ao[no] || {}).orders) || 0;
+          const rate = Math.round(AI_CALLER_BASE * shifts / AI_CALLER_NORM * 100) / 100;
+          const payOrders = Math.round(orders * AI_CALLER_PER_ORDER * 100) / 100;
+          const fix = no === 2 ? AI_CALLER_FIX : 0;
+          return { shifts, orders, rate, pay_orders: payOrders, fix, total: rate + payOrders + fix };
+        };
+        const c1 = mk(ent1, 1), c2 = mk(ent2, 2);
+        const adjList = adjByEmp[emp.id] || [];
+        const adjTotal = adjList.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0);
+        const total = c1.total + c2.total + adjTotal;
+        return {
+          employee_id: emp.id, name: emp.name,
+          dept_code: emp.dept_code, dept_name: emp.dept_name,
+          role: emp.role, level: emp.level,
+          scheme_type: 'ai_caller',
+          period1: c1, period2: c2,
+          worked_days: c1.shifts + c2.shifts, diff_days: 0,
+          base_rate: c1.rate + c2.rate,
+          adj_total: adjTotal, adjustments: adjList,
+          total,
+          payout1: c1.total,
+          payout2: c2.total + adjTotal,
+          pay_schedule: 'staff',
+          advance: c1.total, remainder: c2.total + adjTotal,
+        };
+      }
       // ═══ ПЕРЕХІД СХЕМИ ВСЕРЕДИНІ МІСЯЦЯ (напр. упаковник → комірник на
       // окладі з 15-го числа): scheme_type_change_date падає МІЖ початком
       // і кінцем поточного місяця (а не на межі місяців, як зазвичай) —
