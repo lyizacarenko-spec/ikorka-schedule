@@ -2492,7 +2492,9 @@ let payOwn = 0;
 
   const bonus = parseFloat(r.bonus) || 0;
   const penalty = parseFloat(r.penalty) || 0;
-  const total = rate + payKpi + payPlan + payOwn + bonus - penalty;
+  // ШІ виплата (гаряча): 1,5% від замовлень ІІ
+  const payAi = deptCode === 'hot' ? (parseFloat(r.own_ai) || 0) * 0.015 : 0;
+  const total = rate + payKpi + payPlan + payOwn + payAi + bonus - penalty;
 
   return {
     scheme_type: 'rop', dept_code: deptCode,
@@ -2503,7 +2505,7 @@ let payOwn = 0;
     own_sum: parseFloat(r.own_sum) || 0,
     own_hot: parseFloat(r.own_hot) || 0,
     own_cold: parseFloat(r.own_cold) || 0,
-    pay_own: payOwn, bonus, penalty, total,
+    pay_own: payOwn, own_ai: parseFloat(r.own_ai) || 0, pay_ai: payAi, bonus, penalty, total,
   };
 }
 
@@ -2818,6 +2820,7 @@ function buildBreakdown(r) {
       push('KPI (СРЧ + апрув)', r.pay_kpi);
       push('Бонус за план', r.pay_plan);
       push('% з особистих замовлень', r.pay_own);
+      push('ШІ виплата %', r.pay_ai);
       push('Доплата', r.bonus);
       push('Штраф', r.penalty ? -r.penalty : 0);
       break;
@@ -3195,26 +3198,28 @@ app.get('/api/rop-salary', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+pool.query(`ALTER TABLE rop_salary ADD COLUMN IF NOT EXISTS own_ai NUMERIC DEFAULT 0`)
+  .catch(e => console.error('rop_salary.own_ai:', e.message));
 app.put('/api/rop-salary', requireAuth, async (req, res) => {
   try {
     if (!req.user.can_salary) return res.status(403).json({ error: 'Немає доступу до ЗП' });
     const { employee_id, calc_year, calc_month, plan_target, plan_fact,
-            srch_ok, apr_ok, own_sum, own_hot, own_cold, bonus, penalty, note, margin_ok } = req.body;
+            srch_ok, apr_ok, own_sum, own_hot, own_cold, own_ai, bonus, penalty, note, margin_ok } = req.body;
     const empRow = await q(`SELECT d.code FROM employees e JOIN departments d ON d.id=e.department_id WHERE e.id=$1`, [employee_id]);
     if (empRow.length && !canDept(req.user, empRow[0].code))
       return res.status(403).json({ error: 'Немає доступу до цього відділу' });
     const rows = await q(
       `INSERT INTO rop_salary (employee_id, calc_year, calc_month, plan_target, plan_fact,
-         srch_ok, apr_ok, own_sum, own_hot, own_cold, bonus, penalty, note, margin_ok, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+         srch_ok, apr_ok, own_sum, own_hot, own_cold, bonus, penalty, note, margin_ok, own_ai, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
        ON CONFLICT (employee_id, calc_year, calc_month)
        DO UPDATE SET plan_target=$4, plan_fact=$5, srch_ok=$6, apr_ok=$7,
                      own_sum=$8, own_hot=$9, own_cold=$10, bonus=$11, penalty=$12,
-                     note=$13, margin_ok=$14, updated_at=NOW()
+                     note=$13, margin_ok=$14, own_ai=$15, updated_at=NOW()
        RETURNING *`,
       [employee_id, calc_year, calc_month, plan_target||0, plan_fact||0,
        srch_ok===true, apr_ok===true, own_sum||0, own_hot||0, own_cold||0,
-       bonus||0, penalty||0, note||null, margin_ok===true]);
+       bonus||0, penalty||0, note||null, margin_ok===true, own_ai||0]);
     res.json(rows[0]);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
