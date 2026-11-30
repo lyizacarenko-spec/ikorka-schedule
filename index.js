@@ -2603,7 +2603,9 @@ const OVERTIME_HOURS_FROM_YM = '2026-10';
 function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate, employeeId) {
   const base = parseFloat(scheme.base_rate) || 0;
   const normType = scheme.norm_type || 'fixed';
-  const dayPrice = base / 22;                        // ціна дня завжди /22
+  // Ціна дня: 'month_workdays' → оклад / будні ЦЬОГО місяця (21 → /21, 22 → /22);
+  // 'fixed' (логісти та ін. з нормою 22) → оклад / 22.
+  const dayPrice = base / (normType === 'month_workdays' ? (monthWeekdays(y, m) || 22) : 22);
   // Персональний виняток: СБ (id=206) отримує всю ЗП одним платежем 1-го числа,
   // без поділу на аванс 15-го і залишок 1-го наст.
   const SINGLE_PAYOUT_IDS = [206];                   // ціна дня завжди /22
