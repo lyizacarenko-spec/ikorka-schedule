@@ -4349,6 +4349,17 @@ app.get('/api/finance', requireFinance, async (req, res) => {
       r.reviewed1 = !!(rv[1] && rv[1].reviewed);
       r.reviewed2 = !!(rv[2] && rv[2].reviewed);
     });
+    // Не показуємо у Фінансах тих, у кого за місяць 0 змін і немає жодних грошей/відміток
+    // (раніше залишалися в списку «нулями», хоча людина давно не працює).
+    rows = rows.filter(r => {
+      if (r.is_cold_row) return true;
+      const noWork = !(parseFloat(r.worked_days) > 0) && !(parseFloat(r.train_days) > 0);
+      const noMoney = !(parseFloat(r.total) || 0) && !(parseFloat(r.payout1) || 0) && !(parseFloat(r.payout2) || 0)
+        && !(parseFloat(r.pay1) || 0) && !(parseFloat(r.pay2) || 0) && !(parseFloat(r.adj_total) || 0)
+        && !(parseFloat(r.advance_p1) || 0) && !(parseFloat(r.advance_p2) || 0);
+      const noMarks = !r.paid1 && !r.paid2 && r.override1 == null && r.override2 == null;
+      return !(noWork && noMoney && noMarks);
+    });
     // агрегати по відділах (лише ті, у кого порахувалось) + скільки ще «на авансі»
     // (виплата 1 вже є, а total ще null — оборот не внесено)
     // РОП/тімлід/керівник (NO_PLAN_ROLES) — рахуємо ОКРЕМОЮ групою "Лінійні
