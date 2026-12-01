@@ -355,7 +355,7 @@ function splitLeaderPay(obj, base) {
 }
 
 // ── Константи виплат ─────────────────────────────────────────
-const NEW_DAY_BASE      = 15000;  // базова ставка новачка (продажі і відмови) для розрахунку авансу: ставка дня = 15000/22
+const NEW_DAY_BASE      = 20000;  // базова ставка новачка (продажі і відмови) для розрахунку авансу: ставка дня = 20000/22 (з 01.12.2026; було 15000)
 const SALES_ADVANCE     = 7000;   // фікс аванс продажів для «старих» (виплата 1)
 const ORDER_ADVANCE     = 5000;   // фікс аванс відмов для «старих» (виплата 1)
 const TRAIN_DAY_PAY     = 100;    // оплата за день навчання (статус 'навч')
@@ -2194,7 +2194,7 @@ function isSecondMonthByStartDate(startDate, y, m) {
   return ny === y && nm === m;
 }
 
-// Вінниця, роздріб: ставка новачка 20 000 діє 2 місяці.
+// Ставка новачка 20 000 (Топ — 25 000) діє 2 місяці — для всіх відділів продажів.
 //   місяць прийому + наступний (прийшов у жовтні → у грудні вже за грейдом).
 // Далі — за грейдом. Для інших відділів — лише місяць прийому (як раніше).
 function isNewcomerWindow(startDate, y, m, deptCode) {
@@ -2202,7 +2202,6 @@ function isNewcomerWindow(startDate, y, m, deptCode) {
   const s = startDate.toISOString ? startDate.toISOString().slice(0, 10) : String(startDate).slice(0, 10);
   const sy = parseInt(s.slice(0, 4)), sm = parseInt(s.slice(5, 7)), sd = parseInt(s.slice(8, 10));
   const diff = (y * 12 + m) - (sy * 12 + sm);
-  if (deptCode !== 'vin_op') return diff === 0;
   return diff >= 0 && diff <= 1;
 }
 
@@ -2243,6 +2242,7 @@ function computeSalesSalary(salRow, isOrder, opts) {
   const workedGraph = o.workedFromGraph != null ? parseInt(o.workedFromGraph) : 0;
   const isFirst     = !!o.isFirstMonth;
   const isSecondMonth = !!o.isSecondMonth;
+  const newBaseRate = o.level === 'top' ? 25000 : 20000;   // ставка новачка: 20к, Топ — 25к
 
   // Аванс новачка (однаковий для продажів і відмов):
   //   дні_навчання×100 + відпрацьовані_дні × (8000/22)
@@ -2324,10 +2324,10 @@ function computeSalesSalary(salRow, isOrder, opts) {
     if (isFirst) {
       // 1-й місяць (новачок): немає реального плану — 5% від особистого
       // обороту, ставка 15000 ділиться пропорційно відпрацьованим дням.
-      rate = Math.round(15000 * Math.min(days, 22) / 22); bonusPct = 5;
+      rate = Math.round(newBaseRate * Math.min(days, 22) / 22); bonusPct = 5;
     } else if (isSecondMonth) {
       // 2-й місяць: та сама ставка (пропорційно дням), але вже 4% від обороту
-      rate = Math.round(15000 * Math.min(days, 22) / 22); bonusPct = 4;
+      rate = Math.round(newBaseRate * Math.min(days, 22) / 22); bonusPct = 4;
     } else if (days < 15 && pct < 80) { rate = 8000; bonusPct = 4; }
     else if (pct < 70) { rate = 13000; bonusPct = 4; }
     else if (pct < 80) { rate = 13000; bonusPct = 4.5; }
@@ -3817,7 +3817,7 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
         //  • оборот=0 → лише аванс (виплата 1), total/payout2 = null (стадія авансу 31 числа)
         //  • оборот введено → повний розрахунок з розбивкою на 2 виплати
         const sc = computeSalesSalary(salByEmp[emp.id], isOrder,
-          { workedFromGraph: workedGraph, trainDays, isFirstMonth: isFirst, isSecondMonth, revenueFromDetail: revByEmp[emp.id] || 0 });
+          { workedFromGraph: workedGraph, trainDays, isFirstMonth: isFirst, isSecondMonth, level: emp.level, revenueFromDetail: revByEmp[emp.id] || 0 });
         return {
           employee_id: emp.id, name: emp.name,
           dept_code: emp.dept_code, dept_name: emp.dept_name,
