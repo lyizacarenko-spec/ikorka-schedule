@@ -747,7 +747,7 @@ app.get('/api/employees', requireAuth, async (req, res) => {
       sql += ` AND (e.is_active = true OR EXISTS (
         SELECT 1 FROM schedule_entries se2
         WHERE se2.employee_id = e.id AND se2.entry_date BETWEEN $${params.length-1} AND $${params.length}
-            AND se2.status IS NOT NULL AND se2.status NOT IN ('', '-', 'звіл.', 'звіл')
+            AND se2.status IS NOT NULL AND se2.status NOT IN ('', '-', 'звіл.', 'звіл', 'вих')
         ))`;
     } else {
       sql += ` AND e.is_active = true`;
@@ -3313,7 +3313,7 @@ async function computeFinanceRows(y, m, dept) {
                     AND (e.is_active = true OR EXISTS (
                     SELECT 1 FROM schedule_entries se2
                     WHERE se2.employee_id = e.id AND se2.entry_date BETWEEN $1 AND $2
-                  AND se2.status IS NOT NULL AND se2.status NOT IN ('', '-', 'звіл.', 'звіл')
+                  AND se2.status IS NOT NULL AND se2.status NOT IN ('', '-', 'звіл.', 'звіл', 'вих')
               ))`;
     const params = [start, end];
     if (dept) { empSql += ` AND ${effDeptCode2} = $${params.length + 1}`; params.push(dept); }
