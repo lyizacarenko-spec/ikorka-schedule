@@ -3380,6 +3380,25 @@ async function computeFinanceRows(y, m, dept) {
     );
     const hadPrior = new Set(priorRows.map(r => r.employee_id));
 
+    // Перша РЕАЛЬНА робоча зміна (не навчання) — від неї рахуємо «перші 2 місяці» новачка:
+    // якщо людина прийнята 30.09 і в вересні було лише навчання, то 2 місяці = жовтень і листопад.
+    const firstWorkRows = await q(
+      `SELECT se.employee_id, MIN(se.entry_date) AS first_work
+       FROM schedule_entries se
+       WHERE se.status ~ '^[0-9]' OR se.status IN ('удаленка','запізн','відробіт')
+       GROUP BY se.employee_id`
+    );
+    const firstWorkByEmp = {};
+    firstWorkRows.forEach(r => {
+      firstWorkByEmp[r.employee_id] = r.first_work.toISOString ? r.first_work.toISOString().slice(0, 10) : String(r.first_work).slice(0, 10);
+    });
+    const effStart = emp => {
+      const sd = emp.start_date ? (emp.start_date.toISOString ? emp.start_date.toISOString().slice(0, 10) : String(emp.start_date).slice(0, 10)) : null;
+      const fw = firstWorkByEmp[emp.id] || null;
+      if (sd && fw) return fw > sd ? fw : sd;   // пізніша з двох
+      return sd || fw;
+    };
+
     // збережені ручні дані (премія/штраф)
     const sal = await q(
       `SELECT * FROM salary_calc WHERE calc_year=$1 AND calc_month=$2`, [y, m]);
@@ -3737,7 +3756,7 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
           calc = computeRetailV2Salary(salByEmp[emp.id], workedGraphNew, {
             level: emp.level,
             curYm,
-            isFirstMonth: isNewcomerWindow(emp.start_date, y, m, emp.dept_code),
+            isFirstMonth: isNewcomerWindow(effStart(emp), y, m, emp.dept_code),
             trainDays: trainGraphNew,
             prorateNewcomerPlan: emp.dept_code === 'vin_op',
           });
@@ -3810,9 +3829,9 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
         // дні хибно рахувались би як відпрацьовані.
         const { worked: workedGraph, train: trainDays } = countWorkAndTrain(schedByEmp[emp.id] || []);
         // Новачок: дата прийому в цьому місяці АБО (дата не задана + є навчання + не працював раніше)
-        const isFirst = isFirstMonthByStartDate(emp.start_date, y, m)
+        const isFirst = isFirstMonthByStartDate(effStart(emp), y, m)
           || (!emp.start_date && trainDays > 0 && !hadPrior.has(emp.id));
-        const isSecondMonth = !isFirst && isSecondMonthByStartDate(emp.start_date, y, m);
+        const isSecondMonth = !isFirst && isSecondMonthByStartDate(effStart(emp), y, m);
         // computeSalesSalary тепер завжди повертає результат:
         //  • оборот=0 → лише аванс (виплата 1), total/payout2 = null (стадія авансу 31 числа)
         //  • оборот введено → повний розрахунок з розбивкою на 2 виплати
