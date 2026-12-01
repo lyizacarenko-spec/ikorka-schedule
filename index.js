@@ -119,7 +119,9 @@ function computeRetailV2Salary(salRow, workedGraph, opts) {
   } else if (isFirstMonth) {
     // 1-й місяць роботи — фіксована ставка 20000, без грейду;
     // показники/план рахуємо за найнижчою (Джун) шкалою — спрощений період адаптації
-    base = worked >= targetDays ? 20000 : Math.round(20000 * worked / targetDays);
+    // Ставка новачка 20 000; якщо йому поставили Топ — 25 000 (РОП, 01.12.2026)
+    const newcomerBase = o.level === 'top' ? 25000 : 20000;
+    base = worked >= targetDays ? newcomerBase : Math.round(newcomerBase * worked / targetDays);
     grade = 'jun';
     // Неповний 1-й місяць (док. розд. 8): план і обидва бонуси — пропорційно
     // змінам: сума ÷ 22 × відпрацьовані зміни; % виконання — від перерахованого плану.
@@ -819,15 +821,8 @@ app.patch('/api/employees/:id', async (req, res) => {
       } else {
         const realYm = realYmKyiv();
         const ym = /^\d{4}-\d{2}$/.test(req.body.ym || '') ? req.body.ym : realYm;
-        if (ym < realYm) {
-          const un = await q(`SELECT 1 FROM grade_unlock WHERE ym=$1`, [ym]);
-          if (!un.length) {
-            return res.status(403).json({ error: 'Минулий місяць закрито — грейд за нього змінити не можна' });
-          }
-        }
-        if (req.body.confirm !== true) {
-          return res.status(409).json({ error: 'Потрібне підтвердження зміни грейду', needConfirm: true });
-        }
+        // Закріп грейда прибрано: РОП може змінити грейд у будь-який момент місяця,
+        // ставка перераховується одразу (без «закритих» місяців і підтверджень).
         const hist = await q(`SELECT 1 FROM grade_history WHERE employee_id=$1 LIMIT 1`, [req.params.id]);
         if (!hist.length) {
           await q(`INSERT INTO grade_history (employee_id, effective_ym, level, set_by) VALUES ($1,'0000-00',$2,'baseline')
