@@ -1084,6 +1084,14 @@ pool.query(`CREATE TABLE IF NOT EXISTS ai_caller_orders (
   .catch(e => console.error('ai_caller_orders:', e.message));
 pool.query(`ALTER TABLE ai_caller_orders ADD COLUMN IF NOT EXISTS team_bonus NUMERIC DEFAULT 0`)
   .catch(e => console.error('ai_caller_orders team_bonus:', e.message));
+// Склад: НІЧНІ зміни (з 09.12.2026, 20:00-08:00) — окремі дані від денних
+pool.query(`CREATE TABLE IF NOT EXISTS warehouse_night (
+  employee_id INT NOT NULL, work_date DATE NOT NULL,
+  pack6 INT DEFAULT 0, pack7 INT DEFAULT 0, pack8 INT DEFAULT 0, pack9 INT DEFAULT 0,
+  glass INT DEFAULT 0, plastic INT DEFAULT 0, hours NUMERIC DEFAULT 0,
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  PRIMARY KEY (employee_id, work_date))`)
+  .catch(e => console.error('warehouse_night:', e.message));
 // Гарячі: «ШІ виплата» — сума замовлень по ШІ (1,5%)
 pool.query(`ALTER TABLE salary_period ADD COLUMN IF NOT EXISTS sum_ai NUMERIC DEFAULT 0`)
   .catch(e => console.error('salary_period sum_ai:', e.message));
@@ -2019,6 +2027,77 @@ app.put('/api/warehouse/daily', async (req, res) => {
     );
     const r = rows[0];
     res.json({ ...r, work_date: ymd(r.work_date), calc: warehouseDayAmount(r) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ═══════════════════════════════════════════════════════════
+// СКЛАД — НІЧНІ ЗМІНИ (20:00-08:00, з 09.12.2026)
+// Вихід 600 (завжди, навіть якщо план не виконано), упаковка +20% (7,20/8,40/9,60/10,80),
+// фасовка +20% (скло 1,20 / пластик 1,80), вантажник 200 грн/год (години × 200, без виходу).
+// План на ніч: упаковка ≥ 250 посилок, фасовка ≥ 2000 од. — на оплату НЕ впливає.
+// ═══════════════════════════════════════════════════════════
+const NIGHT_EXIT = 600, NIGHT_HOUR_RATE = 200;
+const NIGHT_PLAN_PACK = 250, NIGHT_PLAN_FAS = 2000;
+const r2 = v => Math.round(v * 100) / 100;
+function nightDayAmount(r) {
+  const pack = r2((r.pack6||0)*7.2 + (r.pack7||0)*8.4 + (r.pack8||0)*9.6 + (r.pack9||0)*10.8);
+  const fasovka = r2((r.glass||0)*1.2 + (r.plastic||0)*1.8);
+  const hours = parseFloat(r.hours) || 0;
+  const hourPay = r2(hours * NIGHT_HOUR_RATE);
+  const exit = hours > 0 ? 0 : NIGHT_EXIT;
+  const total = r2(pack + fasovka + hourPay + exit);
+  // та сама робота за денними ставками (для «переплати за ніч»)
+  const dayPack = (r.pack6||0)*6 + (r.pack7||0)*7 + (r.pack8||0)*8 + (r.pack9||0)*9;
+  const dayFas = (r.glass||0)*1 + (r.plastic||0)*1.5;
+  const dayEq = r2(hours > 0 ? hours * 150 : 300 + dayPack + dayFas);
+  const packCnt = (r.pack6||0)+(r.pack7||0)+(r.pack8||0)+(r.pack9||0);
+  const fasCnt = (r.glass||0)+(r.plastic||0);
+  // план: перевіряємо ті напрямки, що вносились; вантажник (години) — без плану
+  let planOk = null;
+  if (hours <= 0 && (packCnt > 0 || fasCnt > 0)) {
+    planOk = (packCnt === 0 || packCnt >= NIGHT_PLAN_PACK) && (fasCnt === 0 || fasCnt >= NIGHT_PLAN_FAS);
+  } else if (hours <= 0) planOk = false;
+  return { pack, fasovka, exit, hours, hourPay, total, day_equiv: dayEq, over: r2(total - dayEq),
+           pack_cnt: packCnt, fas_cnt: fasCnt, plan_ok: planOk };
+}
+
+app.get('/api/warehouse/night', async (req, res) => {
+  try {
+    const { year, month, employee_id } = req.query;
+    const y = parseInt(year || new Date().getFullYear());
+    const m = parseInt(month || new Date().getMonth() + 1);
+    const start = `${y}-${String(m).padStart(2,'0')}-01`;
+    const end   = new Date(y, m, 0).toISOString().slice(0,10);
+    let sql = `SELECT * FROM warehouse_night WHERE work_date BETWEEN $1 AND $2`;
+    const params = [start, end];
+    if (employee_id) { sql += ` AND employee_id=$3`; params.push(parseInt(employee_id)); }
+    sql += ` ORDER BY work_date`;
+    const rows = await q(sql, params);
+    res.json(rows.map(r => ({ ...r, work_date: ymd(r.work_date), calc: nightDayAmount(r) })));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/warehouse/night', async (req, res) => {
+  try {
+    const { employee_id, work_date, pack6, pack7, pack8, pack9, glass, plastic, hours } = req.body;
+    const rows = await q(
+      `INSERT INTO warehouse_night (employee_id, work_date, pack6, pack7, pack8, pack9, glass, plastic, hours, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+       ON CONFLICT (employee_id, work_date)
+       DO UPDATE SET pack6=$3, pack7=$4, pack8=$5, pack9=$6, glass=$7, plastic=$8, hours=$9, updated_at=NOW()
+       RETURNING *`,
+      [employee_id, work_date, parseInt(pack6)||0, parseInt(pack7)||0, parseInt(pack8)||0, parseInt(pack9)||0,
+       parseInt(glass)||0, parseInt(plastic)||0, parseFloat(hours)||0]);
+    const r = rows[0];
+    res.json({ ...r, work_date: ymd(r.work_date), calc: nightDayAmount(r) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/warehouse/night', async (req, res) => {
+  try {
+    const { employee_id, work_date } = req.query;
+    await q(`DELETE FROM warehouse_night WHERE employee_id=$1 AND work_date=$2`, [employee_id, work_date]);
+    res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -4047,6 +4126,33 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
       r.advance = r.payout1; r.remainder = r.payout2;
     });
 
+    // НІЧНІ зміни складу: окремо від денних, додаються до підсумку співробітника
+    // (будь-яка схема). Період 1 = дні 1-15, період 2 = 16-кінець.
+    try {
+      const nRows = await q(`SELECT * FROM warehouse_night WHERE work_date BETWEEN $1 AND $2`, [start, end]);
+      const nBy = {};
+      nRows.forEach(nr => { (nBy[nr.employee_id] = nBy[nr.employee_id] || []).push(nr); });
+      rows.forEach(r => {
+        const list = nBy[r.employee_id];
+        if (!list || !list.length) return;
+        let p1 = 0, p2 = 0, over = 0, exit = 0, piece = 0, hourPay = 0, plans = 0, planFail = 0;
+        list.forEach(nr => {
+          const a = nightDayAmount(nr);
+          if (parseInt(ymd(nr.work_date).slice(8, 10)) <= 15) p1 += a.total; else p2 += a.total;
+          over += a.over; exit += a.exit; piece += a.pack + a.fasovka; hourPay += a.hourPay;
+          if (a.plan_ok === true) plans++; else if (a.plan_ok === false) planFail++;
+        });
+        const nt = r2(p1 + p2);
+        r.night_days = list.length; r.night_total = nt; r.night_p1 = r2(p1); r.night_p2 = r2(p2);
+        r.night_over = r2(over); r.night_exit = r2(exit); r.night_piece = r2(piece); r.night_hour_pay = r2(hourPay);
+        r.night_plan_ok = plans; r.night_plan_fail = planFail;
+        r.total = (parseFloat(r.total) || 0) + nt;
+        if (r.payout1 != null) r.payout1 = (parseFloat(r.payout1) || 0) + r2(p1);
+        if (r.payout2 != null) r.payout2 = (parseFloat(r.payout2) || 0) + r2(p2);
+        else if (r.remainder != null) r.remainder = (parseFloat(r.remainder) || 0) + nt;
+      });
+    } catch (e) { console.error('night finance:', e.message); }
+
     // авансові виплати заздалегідь — аванс, виданий ДО 15-го, зменшує ту
     // виплату, що покриває період до 15-го; аванс, виданий 15-го і пізніше —
     // зменшує виплату, що покриває період 15–1-ше. Для звичайних схем
@@ -4087,6 +4193,10 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
       const b = buildBreakdown(r);
       r.breakdown = b.all;                 // суцільний список (для UI)
       r.breakdown_components = b.components; // без корегувань (для експорту в колонки)
+      if (r.night_total) {
+        const it = { label: `Ніч (${r.night_days} зм.)`, amount: r.night_total };
+        r.breakdown.push(it); r.breakdown_components.push(it);
+      }
     });
 
     return rows;
@@ -4539,6 +4649,8 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
                AND s.prev_scheme_type IN ('piece_warehouse','hourly','hourly_fixed','warehouse_hybrid'))
            -- + явний виняток (див. коментар вище)
            OR e.id = ANY($3)
+           -- + хто має НІЧНІ зміни цього місяця (будь-яка схема)
+           OR e.id IN (SELECT employee_id FROM warehouse_night WHERE work_date BETWEEN $1 AND $2)
          )
        ORDER BY e.name`, [start, end, WAREHOUSE_HYBRID_FALLBACK_IDS]);
     // ізоляція філій: Дніпро не бачить складу Вінниці (vin_*) і навпаки —
@@ -4572,12 +4684,13 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
     });
     const wh = await q(`SELECT * FROM warehouse_daily WHERE work_date BETWEEN $1 AND $2`, [start, end]);
     const hr = await q(`SELECT * FROM hourly_daily WHERE work_date BETWEEN $1 AND $2`, [start, end]);
+    const nightRows = await q(`SELECT * FROM warehouse_night WHERE work_date BETWEEN $1 AND $2`, [start, end]);
 
     // компоненти суми по співробітнику по днях (щоб і сума, і деталізація
     // рахувались з тих самих чисел — сума в тижні не зміниться)
     const dayComp = {}; // "empId_day" -> {pack,fasovka,exit,hourPay,hours}
     const addComp = (key, patch) => {
-      const c = dayComp[key] = dayComp[key] || { pack: 0, fasovka: 0, exit: 0, hourPay: 0, hours: 0 };
+      const c = dayComp[key] = dayComp[key] || { pack: 0, fasovka: 0, exit: 0, hourPay: 0, hours: 0, night: 0, nightOver: 0 };
       Object.keys(patch).forEach(k => { c[k] += patch[k]; });
     };
     wh.forEach(r => {
@@ -4600,6 +4713,12 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
       const key = `${r.employee_id}_${day}`;
       const hours = parseFloat(r.hours)||0;
       addComp(key, { pack: 0, fasovka: 0, exit: 0, hourPay: hours*rate, hours });
+    });
+
+    nightRows.forEach(nr => {
+      const a = nightDayAmount(nr);
+      const day = parseInt(ymd(nr.work_date).slice(8,10));
+      addComp(`${nr.employee_id}_${day}`, { night: a.total, nightOver: a.over });
     });
 
     const fmt = dd => `${String(dd).padStart(2,'0')}.${String(m).padStart(2,'0')}`;
@@ -4648,24 +4767,25 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
       } else if (scheme === 'hourly' || scheme === 'hourly_fixed') {
         push(`Години × ставка (${comp.hours}г)`, comp.hourPay);
       }
+      push('Ніч', comp.night);
       return items;
     };
 
     const weekRows = weeks.map(w => {
       const pdIso = payDateIso(w.endDay);
       const perEmp = emps.map(e => {
-        const comp = { pack: 0, fasovka: 0, exit: 0, hourPay: 0, hours: 0 };
+        const comp = { pack: 0, fasovka: 0, exit: 0, hourPay: 0, hours: 0, night: 0, nightOver: 0 };
         for (let dd = w.startDay; dd <= w.endDay; dd++) {
           const c = dayComp[`${e.id}_${dd}`];
           if (!c) continue;
           comp.pack += c.pack; comp.fasovka += c.fasovka; comp.exit += c.exit;
-          comp.hourPay += c.hourPay; comp.hours += c.hours;
+          comp.hourPay += c.hourPay; comp.hours += c.hours; comp.night += c.night; comp.nightOver += c.nightOver;
         }
-        const sum = comp.pack + comp.fasovka + comp.exit + comp.hourPay;
+        const sum = comp.pack + comp.fasovka + comp.exit + comp.hourPay + comp.night;
         const key = `${e.id}_${pdIso}`;
         const override = overrideMap[key] != null ? overrideMap[key] : null;
         return {
-          employee_id: e.id, name: e.name, sum,
+          employee_id: e.id, name: e.name, sum, night: r2(comp.night), night_over: r2(comp.nightOver),
           override, // ручна сума "факт виплачено", якщо задана — інакше null (тоді береться sum)
           pay: override != null ? override : sum, // фактична сума до виплати
           round20: Math.round(sum / 20) * 20, // підказка: округлення до найближчих 20 грн
@@ -4690,7 +4810,13 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
       return { employee_id: e.id, name: e.name, total: calcTotal, paid_total: paidTotal, delta: Math.round((paidTotal - calcTotal) * 100) / 100 };
     });
 
-    res.json({ year: y, month: m, emps: emps.map(e => ({ id: e.id, name: e.name })), weeks: weekRows, emp_totals: empTotals });
+    const nightVis = nightRows.filter(nr => emps.some(e => e.id === nr.employee_id));
+    const nightMonth = {
+      total: r2(nightVis.reduce((a, nr) => a + nightDayAmount(nr).total, 0)),
+      over: r2(nightVis.reduce((a, nr) => a + nightDayAmount(nr).over, 0)),
+      shifts: nightVis.length,
+    };
+    res.json({ year: y, month: m, emps: emps.map(e => ({ id: e.id, name: e.name })), weeks: weekRows, emp_totals: empTotals, night_month: nightMonth });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
