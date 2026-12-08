@@ -375,6 +375,13 @@ const AI_CALLER_NORM      = 22;
 const AI_CALLER_FIX       = 2500;
 const AI_CALLER_PER_ORDER = 3.5;
 const AI_CALLER_FROM_YM   = '2026-11';
+// ── Операційний менеджер (Луценко Аліна) — з грудня 2026 ──
+// Дохід = 909 × відпрацьовані зміни + 3,5 × N + командна премія (0/1000/2500/4000),
+// премія вноситься вручну за місяць і при неповному місяці × зміни/22 (макс. 22)
+const OPS_RATE_SHIFT = 909;
+const OPS_NORM       = 22;
+const OPS_FROM_YM    = '2026-12';
+const OPS_BONUS_TIERS = [0, 1000, 2500, 4000];
 const HOT_PCT_AI      = 0.015; // ШІ виплата — замовлення по ШІ, 1,5%
 const HOT_PCT_OFFICE2   = 0.05;  // ОФІС 2 — відмови + недзвін 2
 const HOT_PCT_ACTION_HI = 0.025; // Акція 230, СРЧ >= 1000
@@ -1075,6 +1082,8 @@ pool.query(`CREATE TABLE IF NOT EXISTS ai_caller_orders (
   orders NUMERIC DEFAULT 0, note TEXT, updated_at TIMESTAMPTZ DEFAULT NOW(),
   PRIMARY KEY (employee_id, calc_year, calc_month, period_no))`)
   .catch(e => console.error('ai_caller_orders:', e.message));
+pool.query(`ALTER TABLE ai_caller_orders ADD COLUMN IF NOT EXISTS team_bonus NUMERIC DEFAULT 0`)
+  .catch(e => console.error('ai_caller_orders team_bonus:', e.message));
 // Гарячі: «ШІ виплата» — сума замовлень по ШІ (1,5%)
 pool.query(`ALTER TABLE salary_period ADD COLUMN IF NOT EXISTS sum_ai NUMERIC DEFAULT 0`)
   .catch(e => console.error('salary_period sum_ai:', e.message));
@@ -1500,7 +1509,7 @@ app.post('/api/export/salary', async (req, res) => {
       fixed_rate: 'Ставочник', mentor: 'Наставник', recruiter: 'Рекрутер',
       hourly: 'Вантажник (год.)', hourly_fixed: 'Вантажник (фікс+год.)',
       piece_warehouse: 'Склад-відрядник', warehouse_hybrid: 'Начальник складу',
-      shift_rate: 'Позмінна оплата (2/2)',
+      shift_rate: 'Позмінна оплата (2/2)', ops_manager: 'Операційний менеджер',
       hot: 'Гарячі продажі', rop: 'РОП', percent_plan: 'Продажі (% плану)',
       orders_count: 'Відмови (к-сть замовлень)', hot_cold: 'Холодка (гарячі)',
     };
@@ -2096,6 +2105,8 @@ function shift22Status(empName, dateStr) {
 // Дефолтний статус за кодом відділу і днем тижня (дзеркало фронтенду).
 // dateStr — дата запису (YYYY-MM-DD), потрібна для дато-залежних дефолтів
 // (напр. новий графік складу з 1 жовтня 2026).
+// Директ-менеджери (гарячий відділ): окрема група, графік за замовчуванням 10-21 (з 01.12.2026)
+function isDirectManagerName(name) { return name === 'Желюбовська Анастасія' || name === 'Галаєва Анна' || name === 'Сотніков Олександр'; }
 function defaultStatusFor(deptCode, dow, empName, dateStr) {
   if (['refuse','reactivation'].includes(deptCode)) return '9:30-17:30';
   if (empName === 'Климюк Марія') {
@@ -2109,6 +2120,8 @@ function defaultStatusFor(deptCode, dow, empName, dateStr) {
   if (deptCode === 'accounting') return (dow === 0 || dow === 6) ? 'вих' : '9-17';
   if (deptCode === 'warehouse') return (dateStr && dateStr >= '2026-10-01' && dateStr < '2026-11-01') ? '9:00-18:30' : '9-19';
   if (deptCode === 'rzpk') return (dateStr && dateStr >= '2026-10-01') ? '10-19' : '10-18';
+  // Гарячі продажі: директ-менеджери — 10-21 (з 1 грудня 2026)
+  if (deptCode === 'hot' && isDirectManagerName(empName) && dateStr && dateStr >= '2026-12-01') return '10-21';
   // Гарячі продажі: з 26 листопада 2026 — зміна 10-19
   if (deptCode === 'hot') return (dateStr && dateStr >= '2026-11-26') ? '10-19' : '10-18';
   // Вінниця, відділ продажу: з 1 листопада 2026 — зміна 10-19 (як у РЗПК)
@@ -2801,13 +2814,15 @@ function buildBreakdown(r) {
       push('Штраф (15-кінець)', p2.penalty ? -p2.penalty : 0);
       break;
     }
-    case 'ai_caller': {
+    case 'ai_caller':
+    case 'ops_manager': {
       const p1 = r.period1 || {}, p2 = r.period2 || {};
       push('Ставка (1-14)', p1.rate);
       push('Замовлення ІІ % (1-14)', p1.pay_orders);
       push('Ставка (15-кінець)', p2.rate);
       push('Замовлення ІІ % (15-кінець)', p2.pay_orders);
       push('Фікс за проблемні посилки (15-кінець)', p2.fix);
+      push('Командна премія (15-кінець)', p2.team_bonus_pay);
       break;
     }
     case 'rop':
@@ -3124,14 +3139,16 @@ app.get('/api/ai-caller-orders', requireAuth, async (req, res) => {
 app.put('/api/ai-caller-orders', requireAuth, async (req, res) => {
   try {
     if (!req.user.can_salary) return res.status(403).json({ error: 'Немає доступу до ЗП' });
-    const { employee_id, calc_year, calc_month, period_no, orders, note } = req.body;
+    const { employee_id, calc_year, calc_month, period_no, orders, note, team_bonus } = req.body;
+    // team_bonus (командна премія) — лише з period 2; null = не чіпати наявне значення
+    const tb = (team_bonus === undefined || team_bonus === null || team_bonus === '') ? null : (parseFloat(team_bonus) || 0);
     const rows = await q(
-      `INSERT INTO ai_caller_orders (employee_id, calc_year, calc_month, period_no, orders, note, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,NOW())
+      `INSERT INTO ai_caller_orders (employee_id, calc_year, calc_month, period_no, orders, note, team_bonus, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,0),NOW())
        ON CONFLICT (employee_id, calc_year, calc_month, period_no)
-       DO UPDATE SET orders=$5, note=$6, updated_at=NOW()
+       DO UPDATE SET orders=$5, note=$6, team_bonus=COALESCE($7, ai_caller_orders.team_bonus), updated_at=NOW()
        RETURNING *`,
-      [employee_id, calc_year, calc_month, period_no, parseFloat(orders) || 0, note || null]);
+      [employee_id, calc_year, calc_month, period_no, parseFloat(orders) || 0, note || null, tb]);
     res.json(rows[0]);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -3141,7 +3158,7 @@ app.get('/api/ai-caller-calc', requireAuth, async (req, res) => {
     if (!req.user.can_salary) return res.status(403).json({ error: 'Немає доступу до ЗП' });
     const id = parseInt(req.query.employee_id), y = parseInt(req.query.year), m = parseInt(req.query.month);
     const rows = await computeFinanceRows(y, m);
-    res.json(rows.find(r => r.employee_id === id && r.scheme_type === 'ai_caller') || null);
+    res.json(rows.find(r => r.employee_id === id && ['ai_caller', 'ops_manager'].includes(r.scheme_type)) || null);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 // Легкий розрахунок гарячих продажів для картки співробітника
@@ -3159,7 +3176,7 @@ app.get('/api/hot-calc', requireAuth, async (req, res) => {
     if (!emp) return res.status(404).json({ error: 'Співробітник не знайдений' });
     if (!canDept(req.user, emp.dept_code)) return res.status(403).json({ error: 'Немає доступу' });
 
-    const isInsta = (emp.name === 'Желюбовська Анастасія' || emp.name === 'Галаєва Анна');
+    const isInsta = isDirectManagerName(emp.name);
     const last = new Date(y, m, 0).getDate();
     const sched = await q(
       `SELECT entry_date, status FROM schedule_entries WHERE employee_id=$1 AND entry_date >= $2 AND entry_date <= $3`,
@@ -3510,19 +3527,27 @@ async function computeFinanceRows(y, m, dept) {
 
     const rows = emps.map(emp => {
       // ═══ МЕНЕДЖЕР ІІ-ПРОЗВОНУ (Даніелла): ставка 25 000×зміни/22 + фікс 2 500 + 3,5×N ═══
-      if (emp.scheme_type === 'ai_caller' && curYm >= AI_CALLER_FROM_YM) {
+      const isOpsMgr = emp.scheme_type === 'ops_manager' && curYm >= OPS_FROM_YM;
+      if ((emp.scheme_type === 'ai_caller' && curYm >= AI_CALLER_FROM_YM) || isOpsMgr) {
         const monthEntries = buildMonthEntries(y, m, schedByEmp[emp.id], emp.dept_code, emp.name, emp.start_date);
         const r1 = periodRange(y, m, 1), r2 = periodRange(y, m, 2);
         const ent1 = monthEntries.filter(e => e.entry_date >= r1.from && e.entry_date <= r1.to);
         const ent2 = monthEntries.filter(e => e.entry_date >= r2.from && e.entry_date <= r2.to);
         const ao = aiByEmp[emp.id] || {};
+        const shiftsMonth = countWorkAndTrain(ent1).worked + countWorkAndTrain(ent2).worked;
         const mk = (ents, no) => {
           const shifts = countWorkAndTrain(ents).worked;
           const orders = parseFloat((ao[no] || {}).orders) || 0;
-          const rate = Math.round(AI_CALLER_BASE * shifts / AI_CALLER_NORM * 100) / 100;
+          const rate = isOpsMgr
+            ? Math.round(OPS_RATE_SHIFT * shifts * 100) / 100
+            : Math.round(AI_CALLER_BASE * shifts / AI_CALLER_NORM * 100) / 100;
           const payOrders = Math.round(orders * AI_CALLER_PER_ORDER * 100) / 100;
-          const fix = no === 2 ? AI_CALLER_FIX : 0;
-          return { shifts, orders, rate, pay_orders: payOrders, fix, total: rate + payOrders + fix };
+          const fix = (!isOpsMgr && no === 2) ? AI_CALLER_FIX : 0;
+          // командна премія (ops): тариф, вписаний РОПом у період 2, × зміни місяця/22 (макс. 1)
+          const tier = (isOpsMgr && no === 2) ? (parseFloat((ao[2] || {}).team_bonus) || 0) : 0;
+          const teamBonusPay = tier ? Math.round(tier * Math.min(shiftsMonth, OPS_NORM) / OPS_NORM * 100) / 100 : 0;
+          return { shifts, orders, rate, pay_orders: payOrders, fix, team_bonus: tier, team_bonus_pay: teamBonusPay,
+                   total: rate + payOrders + fix + teamBonusPay };
         };
         const c1 = mk(ent1, 1), c2 = mk(ent2, 2);
         const adjList = adjByEmp[emp.id] || [];
@@ -3532,7 +3557,7 @@ async function computeFinanceRows(y, m, dept) {
           employee_id: emp.id, name: emp.name,
           dept_code: emp.dept_code, dept_name: emp.dept_name,
           role: emp.role, level: emp.level,
-          scheme_type: 'ai_caller',
+          scheme_type: isOpsMgr ? 'ops_manager' : 'ai_caller',
           period1: c1, period2: c2,
           worked_days: c1.shifts + c2.shifts, diff_days: 0,
           base_rate: c1.rate + c2.rate,
@@ -3692,7 +3717,7 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
       // ГАРЯЧІ ПРОДАЖІ — окрема схема: два незалежні періоди
       // (керівні ролі сюди НЕ потрапляють — у РОПа своя мотивація нижче)
       if (emp.dept_code === 'hot' && !['rop','head','teamlead'].includes(emp.role)) {
-        const isInsta = (emp.name === 'Желюбовська Анастасія' || emp.name === 'Галаєва Анна');
+        const isInsta = isDirectManagerName(emp.name);
         const monthEntries = buildMonthEntries(y, m, schedByEmp[emp.id], emp.dept_code, emp.name, emp.start_date);
         const ps = perByEmp[emp.id] || {};
         const r1 = periodRange(y, m, 1), r2 = periodRange(y, m, 2);
