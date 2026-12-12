@@ -2748,17 +2748,27 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
   }
   const otPay = otHours > 0 ? Math.round(otHours * dayPrice / 10 * 100) / 100 : 0;
 
+  // НІЧНІ зміни ставочника складу (статус 'ніч' 20:00-08:00): подвійна ціна дня за вихід
+  // (РОП складу, 12.12.2026). Нічна зміна не входить у 'worked' (денна норма не збивається).
+  let nightShifts = 0, nightP1 = 0, nightP2 = 0;
+  entries.forEach(e => {
+    if (e.status !== 'ніч') return;
+    nightShifts += 1;
+    if (parseInt(String(e.entry_date).slice(8, 10)) <= 15) nightP1 += 1; else nightP2 += 1;
+  });
+  const nightPay = Math.round(nightShifts * 2 * dayPrice * 100) / 100;
+
   // корегування (зі знаком): сума всіх рядків
   const adjList = adjustments || [];
   const adjTotal = adjList.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0);
 
   // Новачок → відпрацьовані дні × ціна дня. Флет-оклад → завжди повна ставка.
   // Решта → оклад ± різниця днів.
-  const total = isFlatOklad
+  const total = (isFlatOklad
     ? (base + adjTotal)
     : isNewStaff
       ? (worked * dayPrice + adjTotal + otPay)
-      : (base + dayAdjust + adjTotal + otPay);
+      : (base + dayAdjust + adjTotal + otPay)) + nightPay;
   // Ставочники (адмінка, логістика, бухгалтерія, навчання, керівництво):
   //   Виплата 1 = АВАНС (15-те число поточного місяця) = половина окладу
   //   Виплата 2 = залишок ставки + допки (1-ше число наступного місяця)
@@ -2781,8 +2791,8 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
       if (e.entry_date >= p1.from && e.entry_date <= p1.to) worked1 += 1;
       else if (e.entry_date >= p2.from && e.entry_date <= p2.to) worked2 += 1;
     });
-    payout1 = worked1 * dayPrice;
-    payout2 = worked2 * dayPrice + adjTotal + otPay;
+    payout1 = worked1 * dayPrice + nightP1 * 2 * dayPrice;
+    payout2 = worked2 * dayPrice + adjTotal + otPay + nightP2 * 2 * dayPrice;
   } else {
     payout1 = base / 2;                      // аванс 15-го
     if (payout1 > total) payout1 = Math.max(0, total);
@@ -2808,6 +2818,8 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
     adj_total: adjTotal,
     ot_hours: otHours,
     ot_pay: otPay,
+    night_shifts: nightShifts,
+    night_pay: nightPay,
     adjustments: adjList,
     total,
     payout1,
@@ -2847,6 +2859,7 @@ function buildBreakdown(r) {
         push('Оклад', r.base_rate);
         push(r.diff_days >= 0 ? 'Переробка' : 'Недопрацьовано', r.day_adjust);
         if (r.ot_pay) push(`Переробка (${r.ot_hours} год.)`, r.ot_pay);
+        if (r.night_pay) push(`Ніч (${r.night_shifts} зм. × 2 ціни дня)`, r.night_pay);
       }
       break;
     case 'warehouse_hybrid':
