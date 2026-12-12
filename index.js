@@ -122,7 +122,7 @@ function computeRetailV2Salary(salRow, workedGraph, opts) {
     // Ставка новачка 20 000; якщо йому поставили Топ — 25 000 (РОП, 01.12.2026)
     const newcomerBase = o.level === 'top' ? 25000 : 20000;
     base = worked >= targetDays ? newcomerBase : Math.round(newcomerBase * worked / targetDays);
-    grade = 'jun';
+    grade = ['jun','mid','top'].includes(o.level) ? o.level : 'jun';
     // Неповний 1-й місяць (док. розд. 8): план і обидва бонуси — пропорційно
     // змінам: сума ÷ 22 × відпрацьовані зміни; % виконання — від перерахованого плану.
     const prorate = Math.min(1, worked / targetDays);
@@ -131,13 +131,14 @@ function computeRetailV2Salary(salRow, workedGraph, opts) {
     // Дніпро: план новачка вже на його фактичні дні — вдруге не зменшуємо.
     plan = o.prorateNewcomerPlan ? Math.round(planFull * prorate) : planFull;
     pct = plan > 0 ? (fact / plan * 100) : 0;
-    // бонус 1 новачка — по 2000 за показник (шкала Мідл), бонус 2 — шкала Джун (РОП, 13.11.2026)
+    // бонус 1 і бонус 2 новачка — за його власним грейдом (РОП, 12.12.2026); ставка 20 000 (Топ — 25 000)
     // Вінниця: бонус 2 (за план) не зменшуємо за днями — план уже перерахований на дні; бонус 1 — пропорційно дням
     const bonusK = prorate;   // обидва бонуси новачка — пропорційно відпрацьованим дням (док. розд. 8)
     // бонус 1 новачка — за його власним грейдом (Джун 1500 / Мідл 2000 / Топ 2500 за показник)
     const g1 = ['jun','mid','top'].includes(o.level) ? o.level : 'jun';
     bonus1 = Math.round((RETAIL_BONUS1_TABLE[g1][indicatorsCount] || 0) * prorate * 100) / 100;   // бонус 1 — пропорційно дням
-    bonus2 = Math.round(retailBonus2ForGrade('jun', pct, plan, fact) * bonusK * 100) / 100;
+    // бонус 2 (за план) — теж за власним грейдом новачка (РОП, 12.12.2026); раніше була шкала Джун
+    bonus2 = Math.round(retailBonus2ForGrade(g1, pct, plan, fact) * bonusK * 100) / 100;
     schemeLabel = 'retail_v2_newcomer';
   } else {
     grade = ['jun', 'mid', 'top'].includes(o.level) ? o.level : 'jun';
