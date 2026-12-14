@@ -2707,7 +2707,7 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
   const normType = scheme.norm_type || 'fixed';
   // Ціна дня: 'month_workdays' → оклад / будні ЦЬОГО місяця (21 → /21, 22 → /22);
   // 'fixed' (логісти та ін. з нормою 22) → оклад / 22.
-  const dayPrice = base / (normType === 'month_workdays' ? (monthWeekdays(y, m) || 22) : 22);
+  const dayPrice = base / ((normType === 'month_workdays' && !(employeeId === 234)) ? (monthWeekdays(y, m) || 22) : 22);
   // Персональний виняток: СБ (id=206) отримує всю ЗП одним платежем 1-го числа,
   // без поділу на аванс 15-го і залишок 1-го наст.
   const SINGLE_PAYOUT_IDS = [206];                   // ціна дня завжди /22
@@ -2717,14 +2717,18 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
   // між 31 і 25 робочими днями місяця), включно з першим (неповним) місяцем.
   const FLAT_OKLAD_NO_PRORATION_IDS = [234, 236];
   const isFlatOklad = !!(employeeId && FLAT_OKLAD_NO_PRORATION_IDS.includes(employeeId));
+  // Усачов Сергій (234): норма 22 робочі дні (не за календарем місяця); повний оклад без
+  // утримань за недобір, а кожен день СВЕРХ 22 оплачується за ціною дня (оклад / 22).
+  const FLAT_OT22_IDS = [234];
+  const isFlatOt22 = !!(employeeId && FLAT_OT22_IDS.includes(employeeId));
   // Новачок-ставочник: прийнятий у цьому місяці → платимо ЗА ВІДПРАЦЬОВАНІ ДНІ,
   // а не «оклад мінус пропуски» (інакше виходить занижена сума).
   const isNewStaff = !isFlatOklad && isFirstMonthByStartDate(startDate, y, m);
 
   // еталон днів
-  const targetDays = normType === 'month_workdays'
+  const targetDays = isFlatOt22 ? 22 : (normType === 'month_workdays'
     ? monthWeekdays(y, m)
-    : (parseInt(scheme.norm_days) || 22);
+    : (parseInt(scheme.norm_days) || 22));
 
   // відпрацьовані зміни за графіком
   let worked = 0;
@@ -2768,8 +2772,9 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
 
   // Новачок → відпрацьовані дні × ціна дня. Флет-оклад → завжди повна ставка.
   // Решта → оклад ± різниця днів.
+  const flatOtPay = isFlatOt22 ? Math.max(0, diff) * dayPrice : 0;   // дні понад 22 × (оклад/22)
   const total = (isFlatOklad
-    ? (base + adjTotal)
+    ? (base + adjTotal + flatOtPay)
     : isNewStaff
       ? (worked * dayPrice + adjTotal + otPay)
       : (base + dayAdjust + adjTotal + otPay)) + nightPay;
@@ -2817,8 +2822,8 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
     worked_days: worked,
     // флет-оклад — day_adjust/diff_days не впливають на суму, тож у
     // деталізації/breakdown теж не показуємо "Переробку"/"Недопрацьовано"
-    diff_days: isFlatOklad ? 0 : diff,
-    day_adjust: isFlatOklad ? 0 : dayAdjust,
+    diff_days: isFlatOt22 ? Math.max(0, diff) : (isFlatOklad ? 0 : diff),
+    day_adjust: isFlatOt22 ? flatOtPay : (isFlatOklad ? 0 : dayAdjust),
     adj_total: adjTotal,
     ot_hours: otHours,
     ot_pay: otPay,
@@ -4142,6 +4147,34 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
       const half = Math.min(r.payout1, r.total);
       r.payout2 = half;                                   // 15-те = півставки
       r.payout1 = Math.max(0, r.total - half);            // 1-ше = решта разом з допками
+      r.advance = r.payout1; r.remainder = r.payout2;
+    });
+
+    // ВИНЯТОК (14.12.2026): Лунько Євгенія і Пальчун Елла — додаткові дні понад норму
+    // (+2 / +1 день, переробка за ціною дня) виплачуються разом з 15-м (аванс), а не 1-го.
+    const OT_ON_15_NAMES = ['Лунько Євгенія', 'Пальчун Елла'];
+    rows.forEach(r => {
+      if (!OT_ON_15_NAMES.includes(String(r.name || '').trim())) return;
+      if (r.pay_schedule !== 'staff' || r.total == null || r.payout1 == null || r.payout2 == null) return;
+      const ot = Math.max(0, parseFloat(r.day_adjust) || 0);
+      if (!(ot > 0)) return;
+      const shift = Math.min(ot, Math.max(0, r.payout2));
+      r.payout1 = r2((parseFloat(r.payout1) || 0) + shift);
+      r.payout2 = r2((parseFloat(r.payout2) || 0) - shift);
+      r.advance = r.payout1; r.remainder = r.payout2;
+    });
+
+    // ВИНЯТОК (14.12.2026): Овсюченко Луїза — премія/корегування (+) виплачується
+    // разом з 15-м (аванс), а не 1-го.
+    const ADJ_ON_15_NAMES = ['Овсюченко Луїза'];
+    rows.forEach(r => {
+      if (!ADJ_ON_15_NAMES.includes(String(r.name || '').trim())) return;
+      if (r.pay_schedule !== 'staff' || r.total == null || r.payout1 == null || r.payout2 == null) return;
+      const adj = Math.max(0, parseFloat(r.adj_total) || 0);
+      if (!(adj > 0)) return;
+      const shift = Math.min(adj, Math.max(0, r.payout2));
+      r.payout1 = r2((parseFloat(r.payout1) || 0) + shift);
+      r.payout2 = r2((parseFloat(r.payout2) || 0) - shift);
       r.advance = r.payout1; r.remainder = r.payout2;
     });
 
