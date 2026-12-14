@@ -63,6 +63,9 @@ const RETAIL_BONUS2_AT_121 = { jun: 14500, mid: 23000, top: 30500 };
 
 function retailBonus2ForGrade(grade, pct, plan, fact) {
   const g = RETAIL_GRADE_BASE[grade] ? grade : 'jun';
+  // % виконання беремо так, як його бачить РОП на екрані (1 знак після коми):
+  // 120,99% на екрані = 121,0% → шкала «121%+» (РОП, 14.12.2026)
+  pct = Math.round((parseFloat(pct) || 0) * 10) / 10;
   if (pct >= 121) {
     const base121 = RETAIL_BONUS2_AT_121[g] || 0;
     const threshold = 1.21 * plan;
@@ -3515,7 +3518,13 @@ async function computeFinanceRows(y, m, dept) {
     const effStart = emp => {
       const sd = emp.start_date ? (emp.start_date.toISOString ? emp.start_date.toISOString().slice(0, 10) : String(emp.start_date).slice(0, 10)) : null;
       const fw = firstWorkByEmp[emp.id] || null;
-      if (sd && fw) return fw > sd ? fw : sd;   // пізніша з двох
+      // пізніша з двох; але якщо перший робочий день лише на 1–3 дні пізніше дати прийому
+      // (прийнятий 30.09, перша зміна 01.10) — місяць прийому рахуємо за датою прийому (РОП, 14.12.2026)
+      if (sd && fw) {
+        const gap = (Date.parse(fw) - Date.parse(sd)) / 86400000;
+        if (gap > 0 && gap <= 3) return sd;
+        return fw > sd ? fw : sd;
+      }
       return sd || fw;
     };
 
