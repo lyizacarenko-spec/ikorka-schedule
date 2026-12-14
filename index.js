@@ -2715,7 +2715,7 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
   // Усачов Артем (Керівник, id=236) отримують ПОВНИЙ оклад щомісяця незалежно
   // від кількості відпрацьованих днів (без утримань за пропуски, без різниці
   // між 31 і 25 робочими днями місяця), включно з першим (неповним) місяцем.
-  const FLAT_OKLAD_NO_PRORATION_IDS = [234, 236];
+  const FLAT_OKLAD_NO_PRORATION_IDS = [236];   // 234 (Усачов Сергій) — з 14.12.2026 звичайна норма 22 дні (±дні × оклад/22)
   const isFlatOklad = !!(employeeId && FLAT_OKLAD_NO_PRORATION_IDS.includes(employeeId));
   // Усачов Сергій (234): норма 22 робочі дні (не за календарем місяця); повний оклад без
   // утримань за недобір, а кожен день СВЕРХ 22 оплачується за ціною дня (оклад / 22).
@@ -2772,7 +2772,7 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
 
   // Новачок → відпрацьовані дні × ціна дня. Флет-оклад → завжди повна ставка.
   // Решта → оклад ± різниця днів.
-  const flatOtPay = isFlatOt22 ? Math.max(0, diff) * dayPrice : 0;   // дні понад 22 × (оклад/22)
+  const flatOtPay = 0;
   const total = (isFlatOklad
     ? (base + adjTotal + flatOtPay)
     : isNewStaff
@@ -2822,8 +2822,8 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
     worked_days: worked,
     // флет-оклад — day_adjust/diff_days не впливають на суму, тож у
     // деталізації/breakdown теж не показуємо "Переробку"/"Недопрацьовано"
-    diff_days: isFlatOt22 ? Math.max(0, diff) : (isFlatOklad ? 0 : diff),
-    day_adjust: isFlatOt22 ? flatOtPay : (isFlatOklad ? 0 : dayAdjust),
+    diff_days: isFlatOklad ? 0 : diff,
+    day_adjust: isFlatOklad ? 0 : dayAdjust,
     adj_total: adjTotal,
     ot_hours: otHours,
     ot_pay: otPay,
