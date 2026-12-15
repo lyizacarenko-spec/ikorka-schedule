@@ -3670,8 +3670,11 @@ async function computeFinanceRows(y, m, dept) {
         // Грудень 2026 (РОП): премії/доплати (+) операційного менеджера — у виплату 15-го,
         // а мінуси (штрафи) лишаються у виплаті 1-го.
         // Для менеджера ІІ-прозвону (ai_caller, Даніелла) у грудні 2026 ще й фікс 2 500 іде у виплату 15-го.
-        const adjToP1 = (curYm === '2026-12')
-          ? adjList.reduce((s, a) => s + Math.max(0, parseFloat(a.amount) || 0), 0) : 0;
+        const adjPos = adjList.reduce((s, a) => s + Math.max(0, parseFloat(a.amount) || 0), 0);
+        // Даніелла (ІІ-прозвон): премії/допки (+) — окремою колонкою «Допки (15-те, окремо)»,
+        // як у лінійних керівників (РОП, 15.12.2026); штрафи (−) лишаються у виплаті 1-го.
+        const useExtra = !isOpsMgr;
+        const adjToP1 = (isOpsMgr && curYm === '2026-12') ? adjPos : 0;
         const fixToP1 = (!isOpsMgr && curYm === '2026-12') ? (c2.fix || 0) : 0;
         return {
           employee_id: emp.id, name: emp.name,
@@ -3684,9 +3687,11 @@ async function computeFinanceRows(y, m, dept) {
           adj_total: adjTotal, adjustments: adjList,
           total,
           payout1: c1.total + adjToP1 + fixToP1,
-          payout2: c2.total + adjTotal - adjToP1 - fixToP1,
+          payout2: c2.total + (useExtra ? (adjTotal - adjPos) : (adjTotal - adjToP1)) - fixToP1,
           pay_schedule: 'staff',
-          advance: c1.total + adjToP1 + fixToP1, remainder: c2.total + adjTotal - adjToP1 - fixToP1,
+          advance: c1.total + adjToP1 + fixToP1,
+          remainder: c2.total + (useExtra ? (adjTotal - adjPos) : (adjTotal - adjToP1)) - fixToP1,
+          ...(useExtra ? { bonus_extra: Math.round(adjPos * 100) / 100, leader_base: Math.round((total - adjPos) * 100) / 100 } : {}),
         };
       }
       // ═══ ПЕРЕХІД СХЕМИ ВСЕРЕДИНІ МІСЯЦЯ (напр. упаковник → комірник на
