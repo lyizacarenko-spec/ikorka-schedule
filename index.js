@@ -377,7 +377,8 @@ const HOT_PCT_PASTA     = 0.02;  // Паста
 const AI_CALLER_BASE      = 25000;
 const AI_CALLER_NORM      = 22;
 const AI_CALLER_FIX       = 2500;
-const AI_CALLER_PER_ORDER = 3.5;
+const AI_CALLER_PER_ORDER = 7;        // менеджер ІІ-прозвону (Даніелла): 7 грн за замовлення (РОП, 15.12.2026)
+const OPS_PER_ORDER = 3.5;           // операційний менеджер: 3,5 грн за замовлення
 const AI_CALLER_FROM_YM   = '2026-11';
 // ── Операційний менеджер (Луценко Аліна) — з грудня 2026 ──
 // Дохід = 909 × відпрацьовані зміни + 3,5 × N + командна премія (0/1000/2500/4000),
@@ -3654,7 +3655,7 @@ async function computeFinanceRows(y, m, dept) {
           const rate = isOpsMgr
             ? Math.round(OPS_RATE_SHIFT * shifts * 100) / 100
             : Math.round(AI_CALLER_BASE * shifts / AI_CALLER_NORM * 100) / 100;
-          const payOrders = Math.round(orders * AI_CALLER_PER_ORDER * 100) / 100;
+          const payOrders = Math.round(orders * (isOpsMgr ? OPS_PER_ORDER : AI_CALLER_PER_ORDER) * 100) / 100;
           const fix = (!isOpsMgr && no === 2) ? AI_CALLER_FIX : 0;
           // командна премія (ops): тариф, вписаний РОПом у період 2, × зміни місяця/22 (макс. 1)
           const tier = (isOpsMgr && no === 2) ? (parseFloat((ao[2] || {}).team_bonus) || 0) : 0;
