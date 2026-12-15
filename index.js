@@ -3668,8 +3668,10 @@ async function computeFinanceRows(y, m, dept) {
         const total = c1.total + c2.total + adjTotal;
         // Грудень 2026 (РОП): премії/доплати (+) операційного менеджера — у виплату 15-го,
         // а мінуси (штрафи) лишаються у виплаті 1-го.
-        const adjToP1 = (isOpsMgr && curYm === '2026-12')
+        // Для менеджера ІІ-прозвону (ai_caller, Даніелла) у грудні 2026 ще й фікс 2 500 іде у виплату 15-го.
+        const adjToP1 = (curYm === '2026-12')
           ? adjList.reduce((s, a) => s + Math.max(0, parseFloat(a.amount) || 0), 0) : 0;
+        const fixToP1 = (!isOpsMgr && curYm === '2026-12') ? (c2.fix || 0) : 0;
         return {
           employee_id: emp.id, name: emp.name,
           dept_code: emp.dept_code, dept_name: emp.dept_name,
@@ -3680,10 +3682,10 @@ async function computeFinanceRows(y, m, dept) {
           base_rate: c1.rate + c2.rate,
           adj_total: adjTotal, adjustments: adjList,
           total,
-          payout1: c1.total + adjToP1,
-          payout2: c2.total + adjTotal - adjToP1,
+          payout1: c1.total + adjToP1 + fixToP1,
+          payout2: c2.total + adjTotal - adjToP1 - fixToP1,
           pay_schedule: 'staff',
-          advance: c1.total + adjToP1, remainder: c2.total + adjTotal - adjToP1,
+          advance: c1.total + adjToP1 + fixToP1, remainder: c2.total + adjTotal - adjToP1 - fixToP1,
         };
       }
       // ═══ ПЕРЕХІД СХЕМИ ВСЕРЕДИНІ МІСЯЦЯ (напр. упаковник → комірник на
