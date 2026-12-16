@@ -4708,7 +4708,14 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
        FROM employees e
        JOIN departments d ON d.id = e.department_id
        JOIN salary_schemes s ON s.employee_id = e.id
-       WHERE e.is_active = true
+       WHERE (e.is_active = true
+               -- звільнений, але в цьому місяці має реальні записи складу —
+               -- лишається у звіті, інакше його сума є в "Складі", але зникає
+               -- зі "Складу по тижнях". Беремо лише warehouse_daily/hourly_daily
+               -- (саме з них рахується сума), без графіка — щоб дубль-запис
+               -- звільненого без даних не давав порожню колонку.
+               OR EXISTS (SELECT 1 FROM warehouse_daily wd WHERE wd.employee_id = e.id AND wd.work_date BETWEEN $1 AND $2)
+               OR EXISTS (SELECT 1 FROM hourly_daily hd WHERE hd.employee_id = e.id AND hd.work_date BETWEEN $1 AND $2))
          AND (
            -- ефективна схема на ВЕСЬ місяць (як у computeFinanceRows): якщо
            -- дата переходу ще не настала до кінця місяця — рахуємо стару
