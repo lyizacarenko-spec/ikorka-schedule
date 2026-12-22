@@ -2,7 +2,8 @@ require('dotenv').config();
 const express = require('express');
 const cors    = require('cors');
 const { Pool } = require('pg');
-const { google } = require('googleapis');
+const { sheets: _sheets, auth: _gauth } = require('@googleapis/sheets');
+const google = { sheets: _sheets, auth: _gauth };
 
 const SHEET_ID = '132hHyGfehSWe6mkpmKBUhUBsJtPGLPjPZH84d1HuvXI';
 const SERVICE_ACCOUNT = {
