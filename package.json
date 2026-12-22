@@ -4,15 +4,15 @@
   "description": "Schedule & Revenue API for IkorkaShop",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js",
+    "start": "node --max-old-space-size=320 index.js",
     "dev": "nodemon index.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
-    "googleapis": "^140.0.0",
-    "pg": "^8.11.5"
+    "pg": "^8.11.5",
+    "@googleapis/sheets": "^9.3.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.0"
