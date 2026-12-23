@@ -2,7 +2,11 @@ require('dotenv').config();
 const express = require('express');
 const cors    = require('cors');
 const { Pool } = require('pg');
-const { google } = require('googleapis');
+// googleapis підвантажуємо безпечно: якщо пакета немає у node_modules, сервер
+// все одно стартує (не падає при деплої); недоступною буде лише синхронізація з Google Sheets.
+let google = null;
+try { ({ google } = require('googleapis')); }
+catch (e) { console.error('[WARN] googleapis не встановлено — Google Sheets вимкнено:', e.message); }
 
 const SHEET_ID = '132hHyGfehSWe6mkpmKBUhUBsJtPGLPjPZH84d1HuvXI';
 const SERVICE_ACCOUNT = {
@@ -399,6 +403,7 @@ const STATUS_HOURS = {'10-18':8,'11-18':7,'10-17':7,'9:30-17:30':8,'9-17':8,'9-1
   '9-19':10,'9-19:30':10.5,'10-19':9,'10-19 гаряча':9,'8:30-16:30':8,'удаленка':8,'запізн':7,'відробіт':8};
 
 async function getSheetsClient(){
+  if (!google) throw new Error('googleapis не встановлено (додайте у package.json dependencies)');
   const auth = new google.auth.GoogleAuth({
     credentials: SERVICE_ACCOUNT,
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
