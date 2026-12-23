@@ -2,8 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors    = require('cors');
 const { Pool } = require('pg');
-const { sheets: _sheets, auth: _gauth } = require('@googleapis/sheets');
-const google = { sheets: _sheets, auth: _gauth };
+const { google } = require('googleapis');
 
 const SHEET_ID = '132hHyGfehSWe6mkpmKBUhUBsJtPGLPjPZH84d1HuvXI';
 const SERVICE_ACCOUNT = {
@@ -3828,14 +3827,17 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
         });
         const adjList = adjByEmp[emp.id] || [];
         const adjTotal = adjList.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0);
-        const total = hourPay + adjTotal;
+        // + фасовка (скло/пластик) — для вантажників, що ще й фасують (напр. Іван Безпалий, Вінниця)
+        let fasTotalH = 0;
+        (whByEmp[emp.id] || []).forEach(r => { fasTotalH += fasovkaDayAmount(r); });
+        const total = hourPay + fasTotalH + adjTotal;
         return {
           employee_id: emp.id, name: emp.name,
           dept_code: emp.dept_code, dept_name: emp.dept_name,
           role: emp.role, level: emp.level,
           scheme_type: 'hourly',
           base_rate: rate, worked_days: list.length, diff_days: 0,
-          hours_total: hours, hour_pay: hourPay,
+          hours_total: hours, hour_pay: hourPay, fas_total: fasTotalH,
           adj_total: adjTotal, adjustments: adjList,
           total, advance: 0, remainder: total,
         };
@@ -4085,7 +4087,9 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
         // total2 — інформаційна сума (фікс + години), для довідки в розбивці;
         // сама годинна частина ("hourPay") НЕ входить у payout1b/payout2b —
         // вона виплачується окремо, через "Склад по тижнях".
-        const total2 = fixedAmount + hourPay + adjTotal2;
+        let fasTotalHF = 0;
+        (whByEmp[emp.id] || []).forEach(r => { fasTotalHF += fasovkaDayAmount(r); });
+        const total2 = fixedAmount + hourPay + fasTotalHF + adjTotal2;
         const payout1b = fixedAmount / 2;
         const payout2b = fixedAmount - payout1b + adjTotal2;
         return {
@@ -4095,7 +4099,7 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
           scheme_type: 'hourly_fixed',
           base_rate: rate, fixed_amount: fixedAmount,
           worked_days: list.length, diff_days: 0,
-          hours_total: hours, hour_pay: hourPay,
+          hours_total: hours, hour_pay: hourPay, fas_total: fasTotalHF,
           adj_total: adjTotal2, adjustments: adjList2,
           total: total2, payout1: payout1b, payout2: payout2b,
           pay_schedule: 'staff',
@@ -4782,6 +4786,9 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
       if (schemeById[r.employee_id] === 'warehouse_hybrid') {
         if (WAREHOUSE_PACK_HYBRID_IDS.includes(r.employee_id)) addComp(key, { pack: warehouseDayAmount(r).pack, fasovka: 0, exit: 0, hourPay: 0, hours: 0 });
         else addComp(key, { pack: 0, fasovka: fasovkaDayAmount(r), exit: 0, hourPay: 0, hours: 0 });
+      } else if (schemeById[r.employee_id] === 'hourly' || schemeById[r.employee_id] === 'hourly_fixed') {
+        // вантажник + фасовка: з warehouse_daily беремо ТІЛЬКИ скло/пластик (без упаковки/виходу)
+        addComp(key, { pack: 0, fasovka: fasovkaDayAmount(r), exit: 0, hourPay: 0, hours: 0 });
       } else {
         const calc = warehouseDayAmount(r);
         addComp(key, { pack: calc.pack, fasovka: calc.fasovka, exit: calc.exit, hourPay: 0, hours: 0 });
@@ -4848,6 +4855,7 @@ app.get('/api/finance/warehouse-weeks', requireFinance, async (req, res) => {
         push('Фасовка', comp.fasovka);
       } else if (scheme === 'hourly' || scheme === 'hourly_fixed') {
         push(`Години × ставка (${comp.hours}г)`, comp.hourPay);
+        push('Фасовка', comp.fasovka);
       }
       push('Ніч', comp.night);
       return items;
