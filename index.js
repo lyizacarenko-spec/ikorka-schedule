@@ -4236,9 +4236,11 @@ const fixCalc = computeFixedRate(fixScheme, monthEntries, salByEmp[emp.id], y, m
         r.night_over = r2(over); r.night_exit = r2(exit); r.night_piece = r2(piece); r.night_hour_pay = r2(hourPay);
         r.night_plan_ok = plans; r.night_plan_fail = planFail;
         r.total = (parseFloat(r.total) || 0) + nt;
-        if (r.payout1 != null) r.payout1 = (parseFloat(r.payout1) || 0) + r2(p1);
-        if (r.payout2 != null) r.payout2 = (parseFloat(r.payout2) || 0) + r2(p2);
-        else if (r.remainder != null) r.remainder = (parseFloat(r.remainder) || 0) + nt;
+        // Ночі з warehouse_night ВИПЛАЧУЮТЬСЯ через "Склад по тижнях" (туди потрапляє
+        // кожен, у кого є такі записи, незалежно від схеми). Тому в payout1/payout2/
+        // remainder головної таблиці їх НЕ додаємо — інакше подвійна виплата
+        // (напр. Васильковський: 10 200 ₴ і в авансі/залишку, і в тижневій таблиці).
+        // У total ніч лишається — це інформаційна сума за місяць.
       });
     } catch (e) { console.error('night finance:', e.message); }
 
