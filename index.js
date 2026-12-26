@@ -2744,7 +2744,12 @@ function computeFixedRate(scheme, entries, salRow, y, m, adjustments, startDate,
   let worked = 0;
   entries.forEach(e => { if (isWorkStatus(e.status)) worked += 1; });
 
-  const diff = worked - targetDays;                 // + переробка / − недопрацював
+  // НІЧНІ зміни закривають денну норму (але без переробки понад норму: ніч і так
+  // оплачується подвійною ціною дня окремо). Тобто 20 дн. + 7 ніч. при нормі 22 → 0, а не −2.
+  const nightForNorm = entries.filter(e => e.status === 'ніч' || e.status === 'ніч-12').length;
+  const diff = (worked >= targetDays)
+    ? worked - targetDays                           // + переробка (лише за денні)
+    : Math.min(0, worked + nightForNorm - targetDays);  // − недопрацював (ночі зараховуються у норму)
   const dayAdjust = diff * dayPrice;
 
   // ПЕРЕРОБКА ПО ГОДИНАХ (з жовтня 2026): для Довбня Наталья (160) і Шквира Марія (162)
